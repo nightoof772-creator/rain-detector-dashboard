@@ -1,0 +1,429 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rain Detector Dashboard</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: Arial, sans-serif;
+}
+
+body {
+  background: #0f172a;
+  color: white;
+  padding: 25px;
+}
+
+.container {
+  max-width: 1200px;
+  margin: auto;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 25px;
+  gap: 15px;
+  flex-wrap: wrap;
+}
+
+.subtitle {
+  color: #94a3b8;
+  margin-top: 8px;
+}
+
+.online {
+  background: #14532d;
+  color: #86efac;
+  padding: 10px 16px;
+  border-radius: 20px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.card {
+  background: #1e293b;
+  padding: 22px;
+  border-radius: 14px;
+}
+
+.card p {
+  color: #94a3b8;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.value {
+  font-size: 30px;
+  font-weight: bold;
+}
+
+.chart-box, .table-box {
+  background: #1e293b;
+  padding: 22px;
+  border-radius: 14px;
+  margin-bottom: 20px;
+}
+
+.chart-box h3, .table-box h3 {
+  margin-bottom: 20px;
+}
+
+canvas {
+  max-height: 300px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 650px;
+}
+
+th, td {
+  padding: 13px;
+  border-bottom: 1px solid #334155;
+  text-align: left;
+  font-size: 13px;
+}
+
+th {
+  color: #94a3b8;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+#notification {
+  display: none;
+  background: #713f12;
+  color: #fde68a;
+  padding: 15px;
+  border-radius: 10px;
+  margin-bottom: 20px;
+}
+
+footer {
+  color: #64748b;
+  text-align: center;
+  padding: 20px;
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<header>
+  <div>
+    <h1>🌧️ Rain Detector</h1>
+    <p class="subtitle">IoT Monitoring Dashboard | NodeMCU + MH-RD</p>
+  </div>
+  <div class="online" id="connection">CONNECTING...</div>
+</header>
+
+<div id="notification"></div>
+
+<div class="grid">
+
+  <div class="card">
+    <p>RAIN STATUS</p>
+    <div class="value" id="status">--</div>
+  </div>
+
+  <div class="card">
+    <p>RELATIVE WETNESS</p>
+    <div class="value" id="wetness">--%</div>
+  </div>
+
+  <div class="card">
+    <p>ADC VALUE</p>
+    <div class="value" id="adc">--</div>
+  </div>
+
+  <div class="card">
+    <p>DIGITAL OUTPUT</p>
+    <div class="value" id="digital">--</div>
+  </div>
+
+  <div class="card">
+    <p>SERVO POSITION</p>
+    <div class="value" id="servo">--°</div>
+  </div>
+
+</div>
+
+<div class="chart-box">
+  <h3>Wetness Monitoring</h3>
+  <canvas id="rainChart"></canvas>
+</div>
+
+<div class="table-box">
+  <h3>Sensor History</h3>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Timestamp</th>
+          <th>ADC</th>
+          <th>Digital</th>
+          <th>Wetness</th>
+          <th>Status</th>
+          <th>Servo</th>
+        </tr>
+      </thead>
+      <tbody id="history">
+        <tr><td colspan="6">Loading data...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<footer>
+  IoT Rain Detector System | Automatic Monitoring
+</footer>
+
+</div>
+
+<script>
+
+// =================================
+// API CONFIGURATION
+// =================================
+
+const API_URL =
+"https://script.google.com/macros/s/AKfycbwmBYuZno6Uty_Vdt-zRoVaQHW0iPe0hS5houwiHm7CR-_TA5eRr-IHz7X0mV4HZD0tqw/exec";
+
+// =================================
+// CHART CONFIGURATION
+// =================================
+
+const ctx = document.getElementById("rainChart");
+
+const chart = new Chart(ctx, {
+  type: "line",
+  data: {
+    labels: [],
+    datasets: [{
+      label: "Relative Wetness (%)",
+      data: [],
+      borderColor: "#38bdf8",
+      backgroundColor: "rgba(56,189,248,0.12)",
+      fill: true,
+      tension: 0.3
+    }]
+  },
+  options: {
+    responsive: true,
+    scales: {
+      y: {
+        min: 0,
+        max: 100,
+        ticks: { color: "#94a3b8" },
+        grid: { color: "#334155" }
+      },
+      x: {
+        ticks: { color: "#94a3b8" },
+        grid: { color: "#334155" }
+      }
+    },
+    plugins: {
+      legend: {
+        labels: { color: "white" }
+      }
+    }
+  }
+});
+
+// =================================
+// NOTIFICATION
+// =================================
+
+let previousWetness = null;
+let lastAlertTime = 0;
+
+function checkWetness(wetness) {
+
+  if (previousWetness !== null) {
+
+    const difference = Math.abs(
+      wetness - previousWetness
+    );
+
+    if (difference >= 10 &&
+        Date.now() - lastAlertTime >= 10000) {
+
+      const notification =
+        document.getElementById("notification");
+
+      notification.style.display = "block";
+
+      notification.innerText =
+        "⚠️ Perubahan wetness terdeteksi! Selisih: " +
+        difference + "%";
+
+      lastAlertTime = Date.now();
+    }
+  }
+
+  previousWetness = wetness;
+}
+
+// =================================
+// UPDATE DASHBOARD
+// =================================
+
+function updateDashboard(data) {
+
+  if (!data || data.length === 0) {
+    throw new Error("Belum ada data sensor");
+  }
+
+  const latest = data[data.length - 1];
+
+  document.getElementById("status").innerText =
+    latest.status;
+
+  document.getElementById("wetness").innerText =
+    latest.wetness + "%";
+
+  document.getElementById("adc").innerText =
+    latest.adc;
+
+  document.getElementById("digital").innerText =
+    latest.digital;
+
+  document.getElementById("servo").innerText =
+    latest.servo + "°";
+
+  document.getElementById("connection").innerText =
+    "ONLINE";
+
+  document.getElementById("connection").style.background =
+    "#14532d";
+
+  // Notification
+  checkWetness(Number(latest.wetness));
+
+  // Chart
+  chart.data.labels = data.map(item =>
+    new Date(item.timestamp).toLocaleTimeString("id-ID")
+  );
+
+  chart.data.datasets[0].data = data.map(item =>
+    Number(item.wetness)
+  );
+
+  chart.update("none");
+
+  // History table
+  const history = document.getElementById("history");
+
+  history.innerHTML = "";
+
+  data.slice().reverse().slice(0,20).forEach(item => {
+
+    const row = document.createElement("tr");
+
+    [
+      new Date(item.timestamp).toLocaleString("id-ID"),
+      item.adc,
+      item.digital,
+      item.wetness + "%",
+      item.status,
+      item.servo + "°"
+    ].forEach(value => {
+
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.appendChild(cell);
+
+    });
+
+    history.appendChild(row);
+
+  });
+}
+
+// =================================
+// JSONP FETCH
+// =================================
+
+function loadData() {
+
+  const callbackName =
+    "handleRainData_" + Date.now();
+
+  const script = document.createElement("script");
+
+  const timeout = setTimeout(() => {
+    cleanup();
+    showOffline("API timeout");
+  }, 12000);
+
+  function cleanup() {
+    clearTimeout(timeout);
+    delete window[callbackName];
+    script.remove();
+  }
+
+  window[callbackName] = function(data) {
+    cleanup();
+
+    try {
+      updateDashboard(data);
+    } catch(error) {
+      showOffline(error.message);
+    }
+  };
+
+  script.onerror = function() {
+    cleanup();
+    showOffline("API connection failed");
+  };
+
+  script.src =
+    API_URL + "?callback=" + callbackName +
+    "&t=" + Date.now();
+
+  document.body.appendChild(script);
+
+}
+
+function showOffline(message) {
+
+  document.getElementById("connection").innerText =
+    "OFFLINE";
+
+  document.getElementById("connection").style.background =
+    "#7f1d1d";
+
+  console.error(message);
+
+}
+
+// =================================
+// AUTO REFRESH
+// =================================
+
+loadData();
+setInterval(loadData, 5000);
+
+</script>
+
+</body>
+</html>
